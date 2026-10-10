@@ -67,14 +67,15 @@ are encrypted and tied to their maker's app.
 
 Key Finder stands on the shoulders of these projects:
 
-- [GTK](https://gtk.org) and [libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/) – the user interface
-- [PyGObject](https://pygobject.gnome.org) – GTK and GLib from Python
-- [BlueZ](https://www.bluez.org) – the Linux Bluetooth stack
-- [GeoClue](https://gitlab.freedesktop.org/geoclue/geoclue) – the phone's position
-- [libshumate](https://gitlab.gnome.org/GNOME/libshumate) – the map
-- [OpenStreetMap](https://www.openstreetmap.org/copyright) – map data and tiles, © OpenStreetMap contributors
-- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) – the symbols on the tiles
-- [protobuf-c](https://github.com/protobuf-c/protobuf-c) – needed by libshumate
+- [GTK](https://gtk.org) and [libadwaita](https://gnome.pages.gitlab.gnome.org/libadwaita/) – the user interface (LGPL-2.1+)
+- [PyGObject](https://pygobject.gnome.org) – GTK and GLib from Python (LGPL-2.1+)
+- [BlueZ](https://www.bluez.org) – the Linux Bluetooth stack (GPL-2.0+)
+- [GeoClue](https://gitlab.freedesktop.org/geoclue/geoclue) – the phone's position (GPL-2.0+ / LGPL-2.1+)
+- [libshumate](https://gitlab.gnome.org/GNOME/libshumate) – the map (LGPL-2.1+, bundled in the Flatpak)
+- [OpenStreetMap](https://www.openstreetmap.org/copyright) – map data and tiles, © OpenStreetMap contributors (ODbL-1.0)
+- [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) – the symbols on the tiles (OFL-1.1)
+- [protobuf-c](https://github.com/protobuf-c/protobuf-c) – needed by libshumate (BSD-2-Clause, bundled in the Flatpak)
+- The Bluetooth SIG's [Immediate Alert and Link Loss services](https://www.bluetooth.com/specifications/specs/) – what makes the tag beep
 - [Flatpak](https://flatpak.org), [Flathub](https://flathub.org) and the GNOME runtime – packaging
 - [Phosh](https://phosh.mobi) and [FuriLabs](https://furilabs.com) – the phone it was made on
 
