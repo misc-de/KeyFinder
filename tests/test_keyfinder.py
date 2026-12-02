@@ -14,7 +14,7 @@ from gi.repository import GLib  # noqa: E402
 
 from keyfinder import rssi  # noqa: E402
 from keyfinder.bluez import (ALERT_LEVEL, CHAR, IMMEDIATE_ALERT, LINK_LOSS,  # noqa: E402
-                             SERVICE, BlueZ, find_alert_chars)
+                             SERVICE, BlueZ, blocked_text, find_alert_chars)
 from keyfinder.store import TagStore  # noqa: E402
 
 TAG = "AA:00:00:00:00:01"
@@ -158,12 +158,14 @@ class FindCharsTest(unittest.TestCase):
 @unittest.skipUnless(os.environ.get("KEYFINDER_BUS") == "session",
                      "only through tests/run-tests.sh (private session bus)")
 class BlueZTest(unittest.TestCase):
+    MODE = ""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.log = Path(self.tmp.name) / "fake.log"
         self.log.touch()
-        self.fake = subprocess.Popen([sys.executable, str(HERE / "fake_bluez.py"), str(self.log)],
-                                     stdout=subprocess.PIPE, text=True)
+        self.fake = subprocess.Popen([sys.executable, str(HERE / "fake_bluez.py"), str(self.log),
+                                      self.MODE], stdout=subprocess.PIPE, text=True)
         self.assertIn("ready", self.fake.stdout.readline())
         self.bz = BlueZ()
         self.rssi = []
@@ -261,6 +263,67 @@ class BlueZTest(unittest.TestCase):
         self.wait(lambda: errors)
         self.assertEqual(errors, [None])
         self.assertEqual(self.entries("set")[0]["name"], "Powered")
+
+
+class BlockedBlueZTest(BlueZTest):
+    """Bluetooth switched off in the quick settings: rfkill, gsd-rfkill lifts it."""
+    MODE = "blocked"
+
+    def setUp(self):
+        if self._testMethodName != "test_power_on":
+            self.skipTest("needs a powered adapter")    # covered by BlueZTest
+        super().setUp()
+
+    def test_power_on(self):
+        self.wait(lambda: self.bz.rfkill is not None)
+        self.assertTrue(self.bz.blocked)
+        self.assertTrue(self.bz.can_power_on)       # the banner keeps its button
+        errors = []
+        self.bz.power_on(errors.append)
+        self.wait(lambda: errors)
+        self.assertEqual(errors, [None])
+        self.assertEqual([(e["name"], e["value"]) for e in self.entries("set")],
+                         [("BluetoothAirplaneMode", False), ("Powered", True)])
+        self.assertTrue(self.bz.powered)
+        self.assertFalse(self.bz.blocked)
+
+
+class UnliftableBlockTest(unittest.TestCase):
+    """Without gsd-rfkill or with a hardware switch: only a hint, no button."""
+
+    def run_mode(self, mode):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "fake.log"
+            fake = subprocess.Popen([sys.executable, str(HERE / "fake_bluez.py"), str(log),
+                                     mode], stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertIn("ready", fake.stdout.readline())
+                bz = BlueZ()
+                ctx = GLib.MainContext.default()
+                end = time.monotonic() + 3
+                while time.monotonic() < end:     # let the rfkill lookup settle
+                    ctx.iteration(False)
+                    time.sleep(0.005)
+                self.assertTrue(bz.blocked)
+                self.assertFalse(bz.can_power_on)
+                errors = []
+                bz.power_on(errors.append)
+                return bz, errors
+            finally:
+                fake.terminate()
+                fake.wait()
+                fake.stdout.close()
+
+    @unittest.skipUnless(os.environ.get("KEYFINDER_BUS") == "session", "run-tests.sh only")
+    def test_without_gsd_rfkill(self):
+        bz, errors = self.run_mode("blocked-norfkill")
+        self.assertEqual(errors, [blocked_text(False)])
+
+    @unittest.skipUnless(os.environ.get("KEYFINDER_BUS") == "session", "run-tests.sh only")
+    def test_hardware_switch(self):
+        bz, errors = self.run_mode("hwblocked")
+        self.assertTrue(bz.hardware_blocked)
+        self.assertEqual(errors, [blocked_text(True)])
 
 
 if __name__ == "__main__":

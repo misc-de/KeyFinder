@@ -17,6 +17,9 @@ finish-args:
   - --share=network
   # Bluetooth tags through BlueZ
   - --system-talk-name=org.bluez
+  # lift an rfkill block ("Turn on" after Bluetooth was switched off in the
+  # quick settings) through GNOME's settings daemon
+  - --talk-name=org.gnome.SettingsDaemon.Rfkill
   # the phone's position for "Remember location"
   - --system-talk-name=org.freedesktop.GeoClue2
   # Starting the background service at login goes through the Background

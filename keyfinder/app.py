@@ -9,7 +9,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import categories, i18n, mappage, rssi, service, settings  # noqa: E402
+from . import bluez, categories, i18n, mappage, rssi, service, settings  # noqa: E402
 from .bluez import BlueZ, IMMEDIATE_ALERT, ITAG_SERVICE, LINK_LOSS  # noqa: E402
 from .i18n import _  # noqa: E402
 from .locations import LocationStore  # noqa: E402
@@ -294,13 +294,19 @@ class Window(Adw.ApplicationWindow):
             self.banner.set_title(_("No Bluetooth adapter found"))
             self.banner.set_button_label(None)
             self.banner.set_revealed(True)
+        elif not self.bluez.can_power_on:   # only the user can lift the block
+            self.banner.set_title(bluez.blocked_text(self.bluez.hardware_blocked))
+            self.banner.set_button_label(None)
+            self.banner.set_revealed(True)
         else:
             self.banner.set_title(_("Bluetooth is off"))
             self.banner.set_button_label(_("Turn on"))
             self.banner.set_revealed(not self.bluez.powered)
 
     def _power_done(self, error):
-        if error:
+        if error in (bluez.blocked_text(False), bluez.blocked_text(True)):
+            self.toast(error)
+        elif error:
             self.toast(_("Could not turn Bluetooth on: {error}").format(error=error))
         else:
             self.bluez.start_discovery()

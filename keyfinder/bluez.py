@@ -20,6 +20,10 @@ SERVICE = "org.bluez.GattService1"
 CHAR = "org.bluez.GattCharacteristic1"
 PROPS = "org.freedesktop.DBus.Properties"
 OBJMGR = "org.freedesktop.DBus.ObjectManager"
+# GNOME/Phosh keep the rfkill switch (airplane mode) in gsd-rfkill; BlueZ
+# itself cannot power on a blocked adapter.
+RFKILL = "org.gnome.SettingsDaemon.Rfkill"
+RFKILL_PATH = "/org/gnome/SettingsDaemon/Rfkill"
 
 
 def uuid16(value):
@@ -33,6 +37,7 @@ ITAG_SERVICE = uuid16(0xFFE0)
 
 CONNECT_TIMEOUT_MS = 25000
 RESOLVE_TIMEOUT_S = 15.0
+UNBLOCK_TIMEOUT_S = 5
 
 
 class BeepError(Exception):
@@ -89,6 +94,20 @@ class BlueZ(GObject.Object):
                                   Gio.DBusSignalFlags.NONE, self._on_props)
         Gio.bus_watch_name_on_connection(self.bus, BLUEZ, Gio.BusNameWatcherFlags.NONE,
                                          self._on_bluez_appeared, self._on_bluez_vanished)
+
+        self.rfkill = None      # gsd-rfkill's properties, None without it
+        try:
+            self.session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        except GLib.Error:
+            self.session = None
+        if self.session:
+            self.session.signal_subscribe(RFKILL, PROPS, "PropertiesChanged", RFKILL_PATH,
+                                          RFKILL, Gio.DBusSignalFlags.NONE,
+                                          self._on_rfkill_props)
+            Gio.bus_watch_name_on_connection(self.session, RFKILL,
+                                             Gio.BusNameWatcherFlags.NONE,
+                                             self._on_rfkill_appeared,
+                                             self._on_rfkill_vanished)
 
     # --- mirror of BlueZ's objects --------------------------------------
 
@@ -159,6 +178,30 @@ class BlueZ(GObject.Object):
         elif iface == DEVICE:
             self._device_touched(path, changed)
 
+    # --- rfkill (gsd-rfkill) ----------------------------------------------
+
+    def _on_rfkill_appeared(self, conn, _name, _owner):
+        conn.call(RFKILL, RFKILL_PATH, PROPS, "GetAll", GLib.Variant("(s)", (RFKILL,)),
+                  GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, -1, None,
+                  self._on_rfkill_props_read)
+
+    def _on_rfkill_props_read(self, conn, result):
+        try:
+            (self.rfkill,) = conn.call_finish(result).unpack()
+        except GLib.Error:
+            self.rfkill = None
+        self.emit("adapter-changed")
+
+    def _on_rfkill_vanished(self, _conn, _name):
+        self.rfkill = None
+        self.emit("adapter-changed")
+
+    def _on_rfkill_props(self, _c, _s, _p, _i, _sig, params):
+        iface, changed, _invalidated = params.unpack()
+        if iface == RFKILL and self.rfkill is not None:
+            self.rfkill.update(changed)
+            self.emit("adapter-changed")
+
     def _device_touched(self, path, changed):
         address = self.objects.get(path, {}).get(DEVICE, {}).get("Address")
         if not address:
@@ -174,6 +217,27 @@ class BlueZ(GObject.Object):
         if not self.adapter_path:
             return False
         return bool(self.objects[self.adapter_path][ADAPTER].get("Powered"))
+
+    @property
+    def blocked(self):
+        """Switched off through rfkill (airplane mode, quick settings, hardware)."""
+        if not self.adapter_path or self.powered:
+            return False
+        if self.objects[self.adapter_path][ADAPTER].get("PowerState") == "off-blocked":
+            return True
+        rf = self.rfkill or {}
+        return bool(rf.get("BluetoothAirplaneMode") or rf.get("BluetoothHardwareAirplaneMode"))
+
+    @property
+    def hardware_blocked(self):
+        return bool((self.rfkill or {}).get("BluetoothHardwareAirplaneMode"))
+
+    @property
+    def can_power_on(self):
+        """False when only the user can lift the block (no gsd-rfkill, hardware switch)."""
+        if not self.blocked:
+            return True
+        return self.rfkill is not None and not self.hardware_blocked
 
     def devices(self):
         """All known devices of this adapter as a list of dicts."""
@@ -202,12 +266,81 @@ class BlueZ(GObject.Object):
     # --- Adapter -------------------------------------------------------
 
     def power_on(self, callback=None):
+        """Lifts an rfkill block if there is one, then powers on. callback(error_or_None)."""
+        callback = callback or (lambda _error: None)
         if not self.adapter_path:
             return
+        if self.blocked:
+            self._unblock(callback)
+        else:
+            self._set_powered(callback, may_unblock=True)
+
+    def _set_powered(self, callback, may_unblock):
+        def done(bus, result):
+            try:
+                bus.call_finish(result)
+            except GLib.Error as e:
+                if may_unblock and "Blocked" in e.message:
+                    return self._unblock(callback)
+                if "Busy" in e.message or "InProgress" in e.message:
+                    # someone else (gsd-rfkill) is powering on right now
+                    return self._wait(lambda: self.powered, UNBLOCK_TIMEOUT_S,
+                                      lambda ok: callback(None if ok else _friendly(e.message)))
+                print(f"keyfinder: Power on: {e.message}")
+                return callback(_friendly(e.message))
+            callback(None)
         self.bus.call(BLUEZ, self.adapter_path, PROPS, "Set",
                       GLib.Variant("(ssv)", (ADAPTER, "Powered", GLib.Variant("b", True))),
-                      None, Gio.DBusCallFlags.NONE, -1, None,
-                      lambda bus, res: self._finish(bus, res, "Power on", callback))
+                      None, Gio.DBusCallFlags.NONE, -1, None, done)
+
+    def _unblock(self, callback):
+        if self.rfkill is None or self.hardware_blocked:
+            return callback(blocked_text(self.hardware_blocked))
+
+        def unblocked(ok):
+            if not ok:
+                callback(blocked_text(self.hardware_blocked))
+            elif self.powered:      # gsd-rfkill powers on by itself
+                callback(None)
+            else:
+                self._set_powered(callback, may_unblock=False)
+
+        def done(conn, result):
+            try:
+                conn.call_finish(result)
+            except GLib.Error as e:
+                print(f"keyfinder: rfkill: {e.message}")
+                return callback(blocked_text(False))
+            self._wait(lambda: not self.blocked, UNBLOCK_TIMEOUT_S, unblocked)
+
+        self.session.call(RFKILL, RFKILL_PATH, PROPS, "Set",
+                          GLib.Variant("(ssv)", (RFKILL, "BluetoothAirplaneMode",
+                                                 GLib.Variant("b", False))),
+                          None, Gio.DBusCallFlags.NONE, -1, None, done)
+
+    def _wait(self, cond, timeout_s, done):
+        """done(True) once cond() holds, done(False) after timeout_s."""
+        if cond():
+            return done(True)
+        state = {}
+
+        def finish(ok):
+            self.disconnect(state.pop("handler"))
+            timer = state.pop("timer", None)
+            if timer:
+                GLib.source_remove(timer)
+            done(ok)
+
+        def check(*_args):
+            if cond():
+                finish(True)
+
+        def timeout():
+            state.pop("timer")
+            finish(False)
+            return False
+        state["handler"] = self.connect("adapter-changed", check)
+        state["timer"] = GLib.timeout_add_seconds(timeout_s, timeout)
 
     def start_discovery(self):
         self.discovering_wanted = True
@@ -355,8 +488,16 @@ class BlueZ(GObject.Object):
                           lambda b, r: self._finish(b, r, "Disconnect"))
 
 
+def blocked_text(hardware):
+    if hardware:
+        return _("Bluetooth is switched off by a hardware switch")
+    return _("Bluetooth is off – turn it on in the system settings")
+
+
 def _friendly(message):
     m = message.lower()
+    if "blocked" in m or "rfkill" in m:
+        return blocked_text(False)
     if "timeout" in m or "timed out" in m or "abort" in m or "page-timeout" in m:
         return _("The tag does not answer – too far away or battery empty?")
     if "notready" in m or "not ready" in m:

@@ -1,7 +1,9 @@
 """Minimal BlueZ for tests on the session bus (only what Key Finder needs).
 
-Usage: python3 fake_bluez.py <logfile>
+Usage: python3 fake_bluez.py <logfile> [blocked|blocked-norfkill|hwblocked]
 Every GATT write and every connect/disconnect goes to the log as a JSON line.
+With a mode the adapter starts blocked through rfkill; "blocked" and
+"hwblocked" also bring a gsd-rfkill (org.gnome.SettingsDaemon.Rfkill).
 """
 
 import json
@@ -29,6 +31,7 @@ XML = """
   </interface>
   <interface name="org.bluez.Adapter1">
     <property name="Powered" type="b" access="readwrite"/>
+    <property name="PowerState" type="s" access="read"/>
     <property name="Discovering" type="b" access="read"/>
     <method name="StartDiscovery"/><method name="StopDiscovery"/>
     <method name="SetDiscoveryFilter"><arg type="a{sv}" direction="in"/></method>
@@ -38,6 +41,11 @@ XML = """
     <property name="ServicesResolved" type="b" access="read"/>
     <method name="Connect"/><method name="Disconnect"/>
   </interface>
+  <interface name="org.gnome.SettingsDaemon.Rfkill">
+    <property name="BluetoothAirplaneMode" type="b" access="readwrite"/>
+    <property name="BluetoothHardwareAirplaneMode" type="b" access="read"/>
+    <property name="BluetoothHasAirplaneMode" type="b" access="read"/>
+  </interface>
   <interface name="org.bluez.GattCharacteristic1">
     <method name="WriteValue"><arg type="ay" direction="in"/><arg type="a{sv}" direction="in"/></method>
   </interface>
@@ -45,8 +53,13 @@ XML = """
 """
 
 
+RFKILL = "org.gnome.SettingsDaemon.Rfkill"
+RFKILL_PATH = "/org/gnome/SettingsDaemon/Rfkill"
+
+
 class Fake:
-    def __init__(self, log_path):
+    def __init__(self, log_path, mode=""):
+        self.mode = mode
         self.log = open(log_path, "a", buffering=1)
         self.node = Gio.DBusNodeInfo.new_for_xml(XML)
         self.objects = {}       # Pfad -> {Interface: {Name: Variant}}
@@ -97,11 +110,20 @@ class Fake:
         root = bus.register_object("/", self.iface("org.freedesktop.DBus.ObjectManager"),
                                    self.on_call, None, None)
         assert root
+        blocked = bool(self.mode)
         self.add(ADAPTER_PATH, {"org.bluez.Adapter1": {
             "Address": GLib.Variant("s", "00:11:22:33:44:55"),
-            "Powered": GLib.Variant("b", True),
+            "Powered": GLib.Variant("b", not blocked),
+            "PowerState": GLib.Variant("s", "off-blocked" if blocked else "on"),
             "Discovering": GLib.Variant("b", False),
         }}, announce=False)
+        if self.mode in ("blocked", "hwblocked"):
+            self.add(RFKILL_PATH, {RFKILL: {
+                "BluetoothAirplaneMode": GLib.Variant("b", True),
+                "BluetoothHardwareAirplaneMode": GLib.Variant("b", self.mode == "hwblocked"),
+                "BluetoothHasAirplaneMode": GLib.Variant("b", True),
+            }}, announce=False)
+            Gio.bus_own_name_on_connection(bus, RFKILL, Gio.BusNameOwnerFlags.NONE, None, None)
 
     # --- Methoden -----------------------------------------------------
 
@@ -122,7 +144,16 @@ class Fake:
 
     def on_set(self, _conn, _sender, path, iface, name, value):
         self.write_log(op="set", path=path, name=name, value=value.unpack())
+        adapter = self.objects[ADAPTER_PATH]["org.bluez.Adapter1"]
+        if name == "Powered" and adapter["PowerState"].unpack() == "off-blocked":
+            return False        # like BlueZ: org.bluez.Error.Blocked
         self.set_prop(path, iface, name, value)
+        if name == "Powered":
+            self.set_prop(ADAPTER_PATH, "org.bluez.Adapter1", "PowerState",
+                          GLib.Variant("s", "on" if value.unpack() else "off"))
+        if name == "BluetoothAirplaneMode" and not value.unpack() and self.mode == "blocked":
+            self.set_prop(ADAPTER_PATH, "org.bluez.Adapter1", "PowerState",
+                          GLib.Variant("s", "off"))
         return True
 
     def do_SetDiscoveryFilter(self, _path, _iface, flt):
@@ -217,7 +248,7 @@ class FakeError(Exception):
 
 
 def main():
-    fake = Fake(sys.argv[1])
+    fake = Fake(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "")
     loop = GLib.MainLoop()
     Gio.bus_own_name(Gio.BusType.SESSION, "org.bluez", Gio.BusNameOwnerFlags.NONE,
                      lambda bus, _n: fake.setup(bus),
