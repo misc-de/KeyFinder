@@ -72,6 +72,15 @@ class Tracker:
         self.present = present
         if lost or stale:
             self.request_fix(lost | stale | present)
+        self.save()
+
+    def save(self):
+        """Writes the places, but only of tags that are still paired. The app
+        may have removed a tag meanwhile; writing the copy held here would
+        bring its place back."""
+        store = TagStore(self.tags_path)
+        if store.loaded:        # an unreadable tag list must not wipe the places
+            self.locations.keep_only(t["address"] for t in store.tags)
         self.locations.save()
 
     # --- position -------------------------------------------------------
@@ -91,7 +100,7 @@ class Tracker:
             now = self.clock()
             for address in self.waiting:
                 self.locations.fix(address, lat, lon, accuracy, now)
-            self.locations.save()
+            self.save()
         if accuracy <= GOOD_ENOUGH_M:
             self._finish_fix()
 
@@ -143,7 +152,7 @@ def main():
         return True
 
     def quit_(*_args):
-        tracker.locations.save()
+        tracker.save()
         loop.quit()
         return False
 

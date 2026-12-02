@@ -2,6 +2,7 @@
 
 import json
 
+from .files import write_private
 from .store import config_path
 
 DEFAULTS = {"language": "system"}
@@ -14,18 +15,14 @@ def path():
 def load():
     data = dict(DEFAULTS)
     try:
-        data.update(json.loads(path().read_text()))
+        data.update(json.loads(path().read_text(encoding="utf-8")))
     except (OSError, ValueError, TypeError):
         pass
     return data
 
 
 def save(data):
-    p = path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    tmp.replace(p)
+    write_private(path(), json.dumps(data, indent=2))
 
 
 def set_value(key, value):

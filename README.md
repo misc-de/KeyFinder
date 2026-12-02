@@ -59,7 +59,8 @@ are encrypted and tied to their maker's app.
 - **Last place seen** runs a small background service, only while at least one tag
   has the option on. Every minute it looks for tags for 10 s and asks for the
   position at most every 5 minutes – and right away when a tag goes missing.
-- The phone asks once whether Key Finder may use the location.
+- The phone asks once whether Key Finder may use the location – and, in the
+  Flatpak, whether it may run in the background (to start the service at login).
 - Indoors there is often no GPS position; then the last place outside is shown.
 - The tag can only be heard while it is in Bluetooth range (about 10–30 m).
 

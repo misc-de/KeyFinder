@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE.parent))
 
 from gi.repository import GLib, GObject  # noqa: E402
 
-from keyfinder import locations, mappage, service, tracker  # noqa: E402
+from keyfinder import locations, mappage, service, settings, tracker  # noqa: E402
 from keyfinder.locations import LocationStore  # noqa: E402
 from keyfinder.store import TagStore  # noqa: E402
 
@@ -82,6 +82,19 @@ class LocationStoreTest(unittest.TestCase):
             self.assertTrue(b.reload())
             self.assertIsNone(b.get(TAG))
 
+    def test_files_are_private(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = LocationStore(Path(d) / "new" / "locations.json")
+            store.seen(TAG, -60)
+            store.save()
+            tags = TagStore(Path(d) / "tags.json")
+            tags.add(TAG, "Auto")
+            self.assertEqual(store.path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(store.path.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(tags.path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sorted(p.name for p in Path(d, "new").iterdir()),
+                             ["locations.json"])          # no temporary file left
+
 
 class ServiceTest(unittest.TestCase):
     def setUp(self):
@@ -150,16 +163,22 @@ class FlatpakServiceTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         d = Path(self.tmp.name)
         self.spawn_log = d / "spawn.log"
+        self.portal_log = d / "portal.log"
+        self.portal = None
         self.saved = {k: os.environ.get(k) for k in
-                      ("KEYFINDER_FLATPAK", "KEYFINDER_AUTOSTART_DIR", "KEYFINDER_SPAWN",
+                      ("KEYFINDER_FLATPAK", "KEYFINDER_CONFIG", "KEYFINDER_SPAWN",
                        "FAKE_SPAWN_LOG")}
-        os.environ.update(KEYFINDER_FLATPAK="1", KEYFINDER_AUTOSTART_DIR=str(d / "autostart"),
+        os.environ.update(KEYFINDER_FLATPAK="1", KEYFINDER_CONFIG=str(d / "tags.json"),
                           KEYFINDER_SPAWN=str(HERE / "fake-bin" / "spawn"),
                           FAKE_SPAWN_LOG=str(self.spawn_log))
         self.store = TagStore(d / "tags.json")
         self.store.add(TAG, "Auto")
 
     def tearDown(self):
+        if self.portal:
+            self.portal.terminate()
+            self.portal.wait()
+            self.portal.stdout.close()
         for k, v in self.saved.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -167,29 +186,68 @@ class FlatpakServiceTest(unittest.TestCase):
                 os.environ[k] = v
         self.tmp.cleanup()
 
+    def start_portal(self, response=0, granted=True):
+        self.portal = subprocess.Popen([sys.executable, str(HERE / "fake_portal.py"),
+                                        str(self.portal_log), str(response),
+                                        "1" if granted else "0"],
+                                       stdout=subprocess.PIPE, text=True)
+        self.assertIn("ready", self.portal.stdout.readline())
+
+    def requests(self):
+        if not self.portal_log.exists():
+            return []
+        return [json.loads(line) for line in self.portal_log.read_text().splitlines()]
+
     def spawned(self):
         spin(lambda: self.spawn_log.exists(), 2)
         return self.spawn_log.read_text().splitlines() if self.spawn_log.exists() else []
 
-    def test_on_writes_autostart_and_spawns(self):
+    def test_on_asks_portal_for_autostart_and_spawns(self):
+        self.start_portal()
         self.store.set_track(TAG, True)
         box = []
         service.sync(self.store, box.append)
         self.assertTrue(spin(lambda: box))
         self.assertEqual(box, [None])
-        text = service.autostart_file().read_text()
-        self.assertIn("Exec=flatpak run --command=keyfinder io.github.miscde.KeyFinder --tracker",
-                      text)
+        (req,) = self.requests()
+        self.assertTrue(req["autostart"])
+        self.assertEqual(req["commandline"], ["keyfinder", "--tracker"])
         self.assertEqual(self.spawned(), ["keyfinder --tracker"])
+        self.assertTrue(settings.load()["autostart"])
 
-    def test_off_removes_autostart(self):
+    def test_off_switches_autostart_off_once(self):
+        self.start_portal()
         self.store.set_track(TAG, True)
-        service.sync_blocking(self.store)
+        self.assertEqual(service.sync_blocking(self.store), 0)
         self.store.set_track(TAG, False)
         self.assertEqual(service.sync_blocking(self.store), 0)
-        self.assertFalse(service.autostart_file().exists())
+        self.assertEqual([r["autostart"] for r in self.requests()], [True, False])
+        self.assertFalse(settings.load()["autostart"])
+        # already off: the portal is not asked again (no dialog at app start)
+        self.assertEqual(service.sync_blocking(self.store), 0)
+        self.assertEqual(len(self.requests()), 2)
+
+    def test_never_on_never_asks(self):
+        self.start_portal()
+        self.assertEqual(service.sync_blocking(self.store), 0)
+        self.assertEqual(self.requests(), [])
+
+    def test_denied_is_reported(self):
+        self.start_portal(response=1)
+        self.store.set_track(TAG, True)
+        box = []
+        service.sync(self.store, box.append)
+        self.assertTrue(spin(lambda: box))
+        self.assertTrue(box[0])
+        self.assertNotIn("autostart", settings.load())
+
+    def test_autostart_not_granted_is_reported(self):
+        self.start_portal(granted=False)
+        self.store.set_track(TAG, True)
+        self.assertEqual(service.sync_blocking(self.store), 1)
 
     def test_no_second_spawn_while_running(self):
+        self.start_portal()
         owner, _bus = tracker.claim_name()
         self.assertTrue(owner)
         self.assertFalse(tracker.claim_name()[0])     # a second service backs off
@@ -301,6 +359,27 @@ class TrackerTest(unittest.TestCase):
         self.loc.emit("failed", "AccessDenied")
         self.assertEqual(self.loc.stops, 1)
         self.assertEqual(LocationStore(self.tr.locations.path).get(TAG)["rssi"], -60)
+
+    def test_removed_tag_does_not_come_back(self):
+        self.scan((TAG, -60))
+        self.loc.emit("fix", 50.0, 7.0, 10.0)
+        self.now[0] += 60
+        self.assertTrue(self.tr.begin_scan())
+        self.bz.emit("rssi", TAG, -61)
+        # the app removes the tag while the scan runs
+        self.tags.remove(TAG)
+        app = LocationStore(self.tr.locations.path)
+        app.remove(TAG)
+        app.save()
+        self.tr.end_scan()
+        self.assertIsNone(LocationStore(self.tr.locations.path).get(TAG))
+
+    def test_unreadable_tag_list_keeps_places(self):
+        self.scan((TAG, -60))
+        self.loc.emit("fix", 50.0, 7.0, 10.0)
+        self.tags.path.write_text("{broken")
+        self.tr.save()
+        self.assertIsNotNone(LocationStore(self.tr.locations.path).get(TAG))
 
     def test_stops_without_tracked_tags(self):
         self.tags.set_track(TAG, False)

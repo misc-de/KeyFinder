@@ -11,6 +11,8 @@ import os
 import time
 from pathlib import Path
 
+from .files import write_private
+
 WALK_M_PER_S = 1.4        # the phone moves between sighting and fix
 MAX_DRIFT_M = 5000
 
@@ -72,7 +74,7 @@ class LocationStore:
         if mtime == self.mtime:
             return False
         try:
-            self.entries = {k.upper(): v for k, v in json.loads(self.path.read_text()).items()}
+            self.entries = {k.upper(): v for k, v in json.loads(self.path.read_text(encoding="utf-8")).items()}
         except (OSError, ValueError, AttributeError):
             self.entries = {}
         self.mtime = mtime
@@ -94,9 +96,11 @@ class LocationStore:
     def remove(self, address):
         self.entries.pop(address.upper(), None)
 
+    def keep_only(self, addresses):
+        """Drops the places of all tags not in addresses."""
+        keep = {a.upper() for a in addresses}
+        self.entries = {a: e for a, e in self.entries.items() if a in keep}
+
     def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.entries, indent=1))
-        tmp.replace(self.path)
+        write_private(self.path, json.dumps(self.entries, indent=1))
         self.mtime = self.path.stat().st_mtime_ns

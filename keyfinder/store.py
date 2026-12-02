@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from . import categories
+from .files import write_private
 
 
 def config_path():
@@ -18,21 +19,21 @@ class TagStore:
     def __init__(self, path=None):
         self.path = Path(path) if path else config_path()
         self.tags = []
+        self.loaded = True     # False: the file exists but could not be read
         try:
-            data = json.loads(self.path.read_text())
+            data = json.loads(self.path.read_text(encoding="utf-8"))
             self.tags = [{"address": t["address"].upper(), "name": t["name"],
                           "category": (categories.migrate(t.get("category"))
                                        or categories.guess(t["name"])),
                           "track": bool(t.get("track"))}
                          for t in data.get("tags", [])]
-        except (OSError, ValueError, KeyError, TypeError):
+        except FileNotFoundError:
             pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            self.loaded = False
 
     def save(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"tags": self.tags}, indent=2, ensure_ascii=False))
-        tmp.replace(self.path)
+        write_private(self.path, json.dumps({"tags": self.tags}, indent=2, ensure_ascii=False))
 
     def get(self, address):
         for tag in self.tags:

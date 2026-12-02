@@ -5,41 +5,36 @@ calls this on every change and at start, install.sh after every update, so
 the state never depends on a manual step outside the app.
 
 Two ways: a native install uses a systemd user unit; inside Flatpak (no
-systemctl in the sandbox) an autostart entry for the next login plus
-flatpak-spawn for right now. Switched off, the service ends by itself as soon
-as it finds no tag with the option (after one round at the latest).
+systemctl in the sandbox) the Background portal starts it at the next login,
+flatpak-spawn right now. The portal writes the autostart entry itself, so the
+sandbox needs no write access to ~/.config/autostart. Switched off, the
+service ends by itself as soon as it finds no tag with the option (after one
+round at the latest).
 """
 
 import os
 import subprocess
-from pathlib import Path
+import uuid
 
 from gi.repository import Gio, GLib
+
+from . import settings
+from .i18n import _
 
 UNIT = "keyfinder-tracker.service"
 TRACKER_NAME = "io.github.miscde.KeyFinder.Tracker"
 APP_ID = "io.github.miscde.KeyFinder"
-AUTOSTART_ENTRY = f"""[Desktop Entry]
-Type=Application
-Name=Key Finder (background)
-Comment=Remembers where tags were last seen
-Exec=flatpak run --command=keyfinder {APP_ID} --tracker
-X-Flatpak={APP_ID}
-NoDisplay=true
-X-GNOME-Autostart-enabled=true
-"""
+PORTAL = "org.freedesktop.portal.Desktop"
+PORTAL_PATH = "/org/freedesktop/portal/desktop"
+BACKGROUND = "org.freedesktop.portal.Background"
+REQUEST = "org.freedesktop.portal.Request"
+PORTAL_WAIT_S = 120     # the portal may ask the user first
 
 
 def in_flatpak():
     if "KEYFINDER_FLATPAK" in os.environ:
         return os.environ["KEYFINDER_FLATPAK"] == "1"
     return os.path.exists("/.flatpak-info")
-
-
-def autostart_file():
-    # In Flatpak XDG_CONFIG_HOME points into ~/.var/app; autostart reads ~/.config.
-    base = os.environ.get("KEYFINDER_AUTOSTART_DIR") or os.path.expanduser("~/.config/autostart")
-    return Path(base) / f"{TRACKER_NAME}.desktop"
 
 
 def tracker_running():
@@ -54,25 +49,97 @@ def tracker_running():
         return False
 
 
-def _sync_flatpak(store):
-    """Switches autostart and starts the service; returns an error or None."""
-    path = autostart_file()
+def request_autostart(enable, callback):
+    """Background portal: start the service at login or not.
+
+    callback(error_or_None) once the portal has answered (main loop)."""
+    sub = None
+    answered = []
+
+    def finish(error):
+        if answered:
+            return
+        answered.append(error)
+        if sub is not None:
+            bus.signal_unsubscribe(sub)
+        if error:
+            print("keyfinder: autostart:", error, flush=True)
+        callback(error)
+
     try:
-        if wanted(store):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(AUTOSTART_ENTRY)
-            if not tracker_running():
-                spawn = os.environ.get("KEYFINDER_SPAWN", "flatpak-spawn").split()
-                # its own sandbox: survives closing the app
-                Gio.Subprocess.new(spawn + ["keyfinder", "--tracker"],
-                                   Gio.SubprocessFlags.STDOUT_SILENCE
-                                   | Gio.SubprocessFlags.STDERR_SILENCE)
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    except GLib.Error as e:
+        return finish(e.message)
+
+    # Subscribe before the call, or the answer may come first.
+    token = "keyfinder_" + uuid.uuid4().hex
+    sender = bus.get_unique_name()[1:].replace(".", "_")
+    handle = f"{PORTAL_PATH}/request/{sender}/{token}"
+
+    def on_response(_conn, _sender, _path, _iface, _signal, params):
+        code, results = params.unpack()
+        if code != 0:
+            finish("denied" if code == 1 else "portal error")
+        elif enable and not results.get("autostart", False):
+            finish("autostart not allowed")
         else:
-            path.unlink(missing_ok=True)
-    except (OSError, GLib.Error) as e:
-        print("keyfinder: background service:", e, flush=True)
-        return str(e)
+            finish(None)
+
+    sub = bus.signal_subscribe(PORTAL, REQUEST, "Response", handle, None,
+                               Gio.DBusSignalFlags.NONE, on_response)
+    options = {
+        "handle_token": GLib.Variant("s", token),
+        "reason": GLib.Variant("s", _("Remembers in the background where the tag was "
+                                      "last seen")),
+        "autostart": GLib.Variant("b", enable),
+        "commandline": GLib.Variant("as", ["keyfinder", "--tracker"]),
+        "dbus-activatable": GLib.Variant("b", False),
+    }
+
+    def called(conn, result):
+        try:
+            conn.call_finish(result)
+        except GLib.Error as e:
+            finish(e.message)
+
+    bus.call(PORTAL, PORTAL_PATH, BACKGROUND, "RequestBackground",
+             GLib.Variant("(sa{sv})", ("", options)), GLib.VariantType("(o)"),
+             Gio.DBusCallFlags.NONE, PORTAL_WAIT_S * 1000, None, called)
+
+
+def start_now():
+    """Starts the service in its own sandbox, so it survives closing the app."""
+    if tracker_running():
+        return None
+    spawn = os.environ.get("KEYFINDER_SPAWN", "flatpak-spawn").split()
+    try:
+        Gio.Subprocess.new(spawn + ["keyfinder", "--tracker"],
+                           Gio.SubprocessFlags.STDOUT_SILENCE
+                           | Gio.SubprocessFlags.STDERR_SILENCE)
+    except GLib.Error as e:
+        print("keyfinder: background service:", e.message, flush=True)
+        return e.message
     return None
+
+
+def _sync_flatpak(store, callback):
+    """Autostart through the portal, and start the service right away.
+
+    The portal is asked only when something changes: switching autostart off
+    that was never on would otherwise ask the user at every app start."""
+    on = wanted(store)
+    if not on and not settings.load().get("autostart"):
+        if callback:
+            GLib.idle_add(lambda: callback(None) and False)
+        return
+    error = start_now() if on else None
+
+    def done(portal_error):
+        if not portal_error:
+            settings.set_value("autostart", on)
+        if callback:
+            callback(error or portal_error)
+    request_autostart(on, done)
 
 
 def systemctl():
@@ -95,9 +162,7 @@ def command(store, restart=False):
 def sync(store, callback=None, restart=False):
     """Asynchronous (for the app); callback(error_or_None)."""
     if in_flatpak():
-        error = _sync_flatpak(store)
-        if callback:
-            GLib.idle_add(lambda: callback(error) and False)
+        _sync_flatpak(store, callback)
         return
     steps = command(store, restart)
 
@@ -116,7 +181,7 @@ def sync(store, callback=None, restart=False):
 
         def done(p, result):
             try:
-                _out, err = p.communicate_utf8_finish(result)
+                _ok, _out, err = p.communicate_utf8_finish(result)
             except Exception as e:
                 err = str(e)
             if p.get_exit_status() != 0:
@@ -131,7 +196,15 @@ def sync(store, callback=None, restart=False):
 
 def sync_blocking(store, restart=False):
     if in_flatpak():
-        return 1 if _sync_flatpak(store) else 0
+        box = []
+        _sync_flatpak(store, box.append)
+        context = GLib.MainContext.default()
+        timeout = GLib.timeout_add_seconds(PORTAL_WAIT_S, lambda: box.append("timeout") and False)
+        while not box:
+            context.iteration(True)
+        if box[0] != "timeout":
+            GLib.source_remove(timeout)
+        return 1 if box[0] else 0
     for step in command(store, restart):
         result = subprocess.run(step, capture_output=True, text=True)
         if result.returncode != 0:

@@ -480,6 +480,7 @@ class Window(Adw.ApplicationWindow):
                 if address in self.beeping:
                     self.stop_beep(address)
                 self.store.remove(address)
+                self.locations.reload()   # don't write back an older copy
                 self.locations.remove(address)
                 self.locations.save()
                 service.sync(self.store, restart=True)

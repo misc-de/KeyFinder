@@ -19,8 +19,8 @@ finish-args:
   - --system-talk-name=org.bluez
   # the phone's position for "Remember location"
   - --system-talk-name=org.freedesktop.GeoClue2
-  # start the background service at login (only with "Remember location")
-  - --filesystem=xdg-config/autostart:create
+  # Starting the background service at login goes through the Background
+  # portal (no write access to ~/.config/autostart needed).
 
 cleanup:
   - /include
