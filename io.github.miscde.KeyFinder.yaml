@@ -4,7 +4,7 @@
 #   scripts/flatpak-release.sh      # build both architectures, sign, gh-pages
 id: io.github.miscde.KeyFinder
 runtime: org.gnome.Platform
-runtime-version: '50'
+runtime-version: '51'
 sdk: org.gnome.Sdk
 command: keyfinder
 
@@ -55,8 +55,8 @@ modules:
       - -Dsysprof=disabled
     sources:
       - type: archive
-        url: https://download.gnome.org/sources/libshumate/1.6/libshumate-1.6.1.tar.xz
-        sha256: b36aad34500791785f546684d0f2ed644e4819ff4e85ae67a2245f159eccb2d4
+        url: https://download.gnome.org/sources/libshumate/1.7/libshumate-1.7.1.tar.xz
+        sha256: 5316878f7d6a2124d8d53bdd3a34b3656f1c2337b2082aa59ed667969c0bd8f4
 
   - name: keyfinder
     buildsystem: simple

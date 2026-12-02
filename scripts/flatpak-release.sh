@@ -5,7 +5,7 @@
 #   scripts/flatpak-release.sh --push     # and push gh-pages
 #   NO_BUILD=1 scripts/flatpak-release.sh # only sign and publish
 #
-# aarch64 is built through qemu-user (binfmt) and needs org.gnome.Sdk//50 for
+# aarch64 is built through qemu-user (binfmt) and needs org.gnome.Sdk//51 for
 # aarch64. The signing key lives in its own GnuPG directory, not in the
 # personal keyring.
 set -euo pipefail
