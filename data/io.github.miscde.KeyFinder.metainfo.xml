@@ -43,6 +43,17 @@
   </requires>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.1" date="2026-12-02">
+      <description>
+        <p>"Turn on" now also works when Bluetooth was switched off in the quick settings
+          (rfkill); if only the system can switch it on, a hint says so.</p>
+        <p>Starting the background service at login goes through the Background portal:
+          the Flatpak no longer needs write access to the autostart folder.</p>
+        <p>A removed tag's last place is no longer written back by the background service;
+          tags and places are readable only by the user.</p>
+        <p>GNOME 51 runtime and libshumate 1.7.1.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-10-09">
       <description>
         <p>English, French and Spanish besides German; the language can be picked in the menu.</p>
